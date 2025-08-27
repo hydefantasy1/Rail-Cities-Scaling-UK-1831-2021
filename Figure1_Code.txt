@@ -1,0 +1,58 @@
+import matplotlib.pyplot as plt
+import numpy as np
+
+# --- data (insert your final arrays) ---
+years = np.array([1831,1841,1851,1861,1871,1881,1891,1901,1911,1921,1931,1951,1961,1971,1981,1991,2001,2011,2021])
+
+population_m = np.array([13.9,15.9,17.9,20.1,22.7,26.0,29.0,32.5,36.1,37.9,40.0,43.8,46.1,48.7,49.6,51.4,52.0,56.1,59.6])
+railway_len_kkm = np.array([0.8,3.0,8.5,12.0,16.0,19.5,21.5,22.8,25.0,24.8,25.2,24.6,23.5,21.0,14.5,13.0,12.8,14.0,15.2])
+stations_k = np.array([0.3,0.6,1.8,2.6,3.7,4.4,4.9,5.3,5.9,5.9,5.7,5.3,4.2,2.5,2.3,2.3,2.35,2.5,2.5])
+
+plt.rcParams.update({
+    "figure.figsize": (12, 6.5),
+    "font.size": 12,
+    "axes.grid": True,
+    "grid.linestyle": "--",
+    "grid.alpha": 0.3
+})
+
+fig, ax_pop = plt.subplots()
+
+# population bars (left axis)
+ax_pop.bar(years, population_m, width=8, color="#D9D9D9", edgecolor="#D9D9D9", label="Population (million)")
+ax_pop.set_ylabel("Population (million)")
+ax_pop.set_xlabel("Year")
+ax_pop.set_xlim(years.min()-2, years.max()+2)
+ax_pop.set_ylim(0, population_m.max()*1.06)
+ax_pop.set_axisbelow(True)
+
+# force x-ticks exactly at your years
+ax_pop.set_xticks(years)
+
+# right axis #1: railway length (blue)
+ax_rail = ax_pop.twinx()
+ax_rail.plot(years, railway_len_kkm, marker="o", linewidth=2.2, color="#2F74B5", label="Railway length (1000 km)")
+ax_rail.set_ylabel("Railway length (1000 km)", color="#2F74B5")
+ax_rail.tick_params(axis="y", labelcolor="#2F74B5")
+# nice padding
+ymin_b = 0
+ymax_b = railway_len_kkm.max()*1.08
+ax_rail.set_ylim(ymin_b, ymax_b)
+
+# right axis #2 (offset): stations (red)
+ax_sta = ax_pop.twinx()
+ax_sta.spines["right"].set_position(("axes", 1.10))  # offset to avoid overlap
+ax_sta.plot(years, stations_k, marker="o", linewidth=2.2, color="#C00000", label="Number of stations (1000)")
+ax_sta.set_ylabel("Number of stations (1000)", color="#C00000")
+ax_sta.tick_params(axis="y", labelcolor="#C00000")
+ax_sta.set_ylim(0, stations_k.max()*1.15)
+
+# combine legends
+h1, l1 = ax_pop.get_legend_handles_labels()
+h2, l2 = ax_rail.get_legend_handles_labels()
+h3, l3 = ax_sta.get_legend_handles_labels()
+ax_pop.legend(h1+h2+h3, l1+l2+l3, loc="upper left", frameon=False)
+
+plt.tight_layout()
+plt.savefig("Figure1.png", dpi=300, bbox_inches="tight")
+plt.show()

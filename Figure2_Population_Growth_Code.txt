@@ -1,0 +1,149 @@
+import os
+import zipfile
+import pandas as pd
+import geopandas as gpd
+import matplotlib.pyplot as plt
+
+# ========== STEP 1: Load population data ==========
+excel_path = r"C:\...\data.xlsx"
+df_raw = pd.read_excel(excel_path, sheet_name="Sheet1").rename(columns={'TCITY15NM': 'City'})
+
+# ========== STEP 2: Compute (log) population change by period ==========
+periods = {
+    "1831–1911": ("lvbpop1831", "lvbpop1911"),
+    "1911–1961": ("lvbpop1911", "lvbpop1961"),
+    "1961–1981": ("lvbpop1961", "lvbpop1981"),
+    "1981–2021": ("lvbpop1981", "lvbpop2021"),
+}
+
+pop_change = pd.DataFrame({'City': df_raw['City']})
+for label, (start, end) in periods.items():
+    pop_change[label] = df_raw[end] - df_raw[start]
+
+# ========== STEP 3: Load city GeoJSON and build point layer ==========
+geojson_path = r"C:\...\TCITY_2015_EW_BGG_V2.geojson"
+city_gdf = gpd.read_file(geojson_path).rename(columns={'TCITY15NM': 'City'})
+city_gdf = city_gdf.to_crs(epsg=27700)
+
+centroids = city_gdf.geometry.centroid
+city_gdf['Longitude'] = centroids.x
+city_gdf['Latitude'] = centroids.y
+
+pop_change = pd.merge(pop_change, city_gdf[['City', 'Longitude', 'Latitude']],
+                      on='City', how='left')
+
+gdf_points = gpd.GeoDataFrame(
+    pop_change,
+    geometry=gpd.points_from_xy(pop_change["Longitude"], pop_change["Latitude"]),
+    crs="EPSG:27700"
+)
+
+# ========== STEP 4: Load basemap (England & Wales boundary) ==========
+zip_path = r"C:\...\England_Wales_shp.zip"
+extract_dir = r"C:\...\England_Wales_shp"
+if not os.path.exists(extract_dir):
+    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+        zip_ref.extractall(extract_dir)
+
+shp_path = os.path.join(extract_dir, "England_Wales_Boundary.shp")
+gb_gdf = gpd.read_file(shp_path).to_crs(epsg=27700)
+
+# ========== STEP 5: Plotting (preserve original styling) ==========
+fig, axs = plt.subplots(2, 2, figsize=(18, 13))
+axs = axs.flatten()
+
+# Tight spacing so maps are bigger (as before)
+plt.subplots_adjust(left=0.05, right=0.95, top=0.95, bottom=0.05,
+                    wspace=0.05, hspace=0.10)
+
+subplot_labels = ['a', 'b', 'c', 'd']
+
+# Manual label offsets (unchanged)
+manual_offsets = {
+    "1831–1911": {"Southend-on-Sea": (-15, -10)},
+    "1911–1961": {
+        "Luton": (-10, 5), "Hemel Hempstead": (-60, 5), "Solihull": (-10, 10),
+        "Stevenage": (5, 5), "St Albans": (-45, -5), "Bracknell": (-25, 0),
+    },
+    "1961–1981": {
+        "Hemel Hempstead": (40, 0), "Milton Keynes": (0, 10),
+        "Basildon": (10, 0), "Bracknell": (-15, 10),
+    },
+    "1981–2021": {
+        "Cambridge": (25, 10), "Northampton": (-40, -10), "Swindon": (-20, 0),
+        "Oxford": (-20, 5), "Crawley": (0, -10), "Bracknell": (25, 0), "Slough": (0, 10),
+    }
+}
+
+# Helper: rasterize only the collections created by the most recent plot() call
+def _rasterize_new_collections(ax, collections_before, zorder):
+    new_cols = ax.collections[collections_before:]
+    for col in new_cols:
+        try:
+            col.set_rasterized(True)
+            col.set_zorder(zorder)
+        except Exception:
+            pass
+
+for i, (label, _) in enumerate(periods.items()):
+    ax = axs[i]
+
+    # --- Basemap (same style), then rasterize its PatchCollection ---
+    c_before = len(ax.collections)
+    gb_gdf.plot(ax=ax, color='#f7f7f7', edgecolor='#b0b0b0', linewidth=0.5)
+    _rasterize_new_collections(ax, c_before, zorder=-2)
+
+    # --- Points (same style & legend as your original), then rasterize the PathCollection ---
+    vmin, vmax = 0, gdf_points[label].max()
+    vmid = (vmin + vmax) / 2 if pd.notnull(vmax) else 0.5
+
+    c_before = len(ax.collections)
+    gdf_points.plot(
+        ax=ax,
+        column=label,
+        cmap='RdYlGn',
+        legend=True,  # keep per‑subplot legend
+        markersize=gdf_points[label].clip(lower=0) * 30 + 10,
+        alpha=0.85,
+        edgecolor='darkgray',
+        linewidth=0.2,
+        legend_kwds={
+            'label': "Log Population Change",
+            'ticks': [vmin, vmid, vmax] if pd.notnull(vmax) else [0, 0.5, 1],
+            'format': "%.2f",
+            'shrink': 0.6
+        }
+    )
+    _rasterize_new_collections(ax, c_before, zorder=-1)
+
+    # --- Annotations (remain vector & crisp) ---
+    top_cities = gdf_points.nlargest(10, label)
+    for _, row in top_cities.iterrows():
+        city = row['City']
+        x0, y0 = row.geometry.x, row.geometry.y
+        dx, dy = manual_offsets.get(label, {}).get(city, (6, 6))
+        ax.annotate(
+            city,
+            xy=(x0, y0),
+            xytext=(dx, dy),
+            textcoords='offset points',
+            fontsize=8,
+            ha='left',
+            va='center',
+            color='black',
+            arrowprops=dict(arrowstyle='-', lw=0.5, color='gray', shrinkA=0, shrinkB=0)
+        )
+
+    # --- Titles & panel labels (vector) ---
+    ax.set_title(f"Population Change ({label})", fontsize=13)
+    ax.text(0.01, 0.99, subplot_labels[i],
+            transform=ax.transAxes, fontsize=16, fontweight='bold',
+            va='top', ha='left')
+
+    ax.axis('off')
+
+# ========== STEP 6: Export as PDF (rasterized layers keep size small) ==========
+output_path = r"C:\...\Figure2_F2.pdf"
+plt.savefig(output_path, format="pdf", dpi=350, bbox_inches="tight")
+plt.show()
+print(f"Saved PDF to: {output_path}")
