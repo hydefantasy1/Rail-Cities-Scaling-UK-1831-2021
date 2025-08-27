@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+"""
+Combine Figure A (Violin) + Figure B (Ridgeline) into one PDF (one page, two panels).
+- Panel A on top with label 'a'
+- Panel B on bottom with label 'b'
+- Output paths fixed as requested
+"""
+
+import os
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib import cm
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import FixedLocator
+from matplotlib.gridspec import GridSpec
+
+# ========== OUTPUT PATHS ==========
+OUTPUT_PDF = r"C:\...\Figure4.pdf"
+
+# ========== INPUT PATHS (same as your original scripts) ==========
+# Figure A (Violin) data
+XLSX_PATH_A = Path(r"C:\...\UK_matrix_merged.xlsx")
+
+# Figure B (Ridgeline) data
+DATA_PATH_B = r"C:\...\accessibility_index_1841-2021.xlsx"
+SHEET_B = "Sheet1"
+CITIES_B = [
+    "Birmingham", "Cambridge", "Liverpool", "Sheffield",
+    "Luton", "Stevenage", "Manchester", "London", "Leeds"
+]
+FULL_YEARS_B = [1831,1841,1851,1861,1871,1881,1891,1911,1921,1931,1951,1961,1971,1981,1991,2001,2021]
+
+# ========== GLOBAL STYLE ==========
+plt.rcParams.update({
+    "font.size": 11,
+    "axes.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "axes.edgecolor": "0.2",
+})
+
+# ========== FIGURE A: Violin plot ==========
+def draw_figure_a(ax):
+    """
+    Draws the violin plot on the provided Axes:
+    - Spectral colormap
+    - Solid black IQR rectangle (25–75%)
+    - Thicker vertical whiskers (5th–95th percentile)
+    - White "x" for the median
+    - Only show horizontal reference lines at 2000/4000/6000/8000
+    - Place the x-axis at y=0
+    """
+    violin_width       = 0.70
+    box_width          = 0.07
+    box_linewidth      = 0.9
+    whisker_linewidth  = 1.7
+    whisker_low_pct    = 5
+    whisker_high_pct   = 95
+
+    # Read and organize data
+    book = pd.ExcelFile(XLSX_PATH_A)
+    years = sorted(
+        int(name.replace("matrix", "").strip())
+        for name in book.sheet_names
+        if name.startswith("matrix")
+    )
+
+    def to_numeric_matrix(df):
+        """Return numeric matrix; if first row/col are labels, drop them."""
+        tl = df.iloc[0, 0]
+        try:
+            float(tl)
+            has_header = False
+        except Exception:
+            has_header = True
+        if has_header:
+            df = df.iloc[1:, 1:]
+        return df.apply(pd.to_numeric, errors="coerce").values
+
+    data = []
+    for y in years:
+        arr = to_numeric_matrix(book.parse(f"matrix{y}", header=None))
+        r, c = np.triu_indices_from(arr, k=1)
+        tt = arr[r, c]
+        tt = tt[np.isfinite(tt)]
+        data.append(tt)
+
+    # Violin bodies
+    vp = ax.violinplot(
+        dataset=data,
+        showmeans=False, showmedians=False, showextrema=False,
+        widths=violin_width
+    )
+
+    # Color map (Spectral gradient across years)
+    cmap = cm.get_cmap("Spectral")
+    colors = [cmap(i / (len(years) - 1)) for i in range(len(years))]
+    for i, body in enumerate(vp["bodies"]):
+        body.set_facecolor(colors[i])
+        body.set_edgecolor("black")
+        body.set_linewidth(1.0)
+        body.set_alpha(1.0)   # Safe for EPS/PDF (no transparency warnings)
+
+    # IQR box + whiskers + median
+    for i, vals in enumerate(data, start=1):
+        if vals.size == 0:
+            continue
+        qlo, q1, q2, q3, qhi = np.percentile(
+            vals, [whisker_low_pct, 25, 50, 75, whisker_high_pct]
+        )
+
+        # Solid black IQR rectangle
+        rect = Rectangle(
+            (i - box_width / 2, q1),
+            box_width,
+            q3 - q1,
+            linewidth=box_linewidth,
+            edgecolor="black",
+            facecolor="black",
+            zorder=3
+        )
+        ax.add_patch(rect)
+
+        # Thicker whiskers (outside the IQR)
+        ax.plot([i, i], [qlo, q1], color="black", linewidth=whisker_linewidth, zorder=3.5)
+        ax.plot([i, i], [q3, qhi], color="black", linewidth=whisker_linewidth, zorder=3.5)
+
+        # Median as white "x"
+        ax.scatter([i], [q2], marker="x", s=30, color="white",
+                   linewidths=1.9, zorder=4)
+
+    # Axis and reference lines
+    ax.set_ylim(0, 9000)
+    ref_lines = [2000, 4000, 6000, 8000]
+    ax.set_yticks(ref_lines)
+    ax.yaxis.set_major_locator(FixedLocator(ref_lines))
+    for y in ref_lines:
+        ax.axhline(y, color="0.8", linewidth=1.0, zorder=0)
+
+    # Move the bottom spine to y=0
+    ax.spines['bottom'].set_position(('data', 0))
+
+    # X-axis: year labels
+    ax.set_xticks(np.arange(1, len(years) + 1))
+    ax.set_xticklabels([str(y) for y in years], rotation=45, ha="right")
+    ax.set_xlim(0.25, len(years) + 0.75)
+
+    ax.set_xlabel("Year")
+    ax.set_ylabel("Travel Time (minutes or equivalent units)")
+
+    # Panel label
+    ax.text(0.01, 0.98, "a", transform=ax.transAxes,
+            fontsize=16, fontweight="bold", va="top", ha="left")
+
+
+# ========== FIGURE B: Ridgeline plot ==========
+def draw_figure_b(ax,
+                  interpolate_missing=True,
+                  treat_zero_as_missing=True,
+                  smooth=True,
+                  smooth_kernel=np.array([1, 2, 3, 2, 1], dtype=float),
+                  ridge_gap=1.25):
+    """
+    Draws the ridgeline plot on the provided Axes:
+    - Per-city normalization
+    - Optional interpolation & smoothing
+    - City labels on the right; x-axis shows 1831–2021 (FULL_YEARS_B)
+    """
+    # Clean year headers
+    def _clean_year_headers(df: pd.DataFrame) -> pd.DataFrame:
+        def clean(c):
+            if isinstance(c, str):
+                c = c.replace("\ufeff", "").strip()
+            return c
+        new_cols = []
+        for c in df.columns:
+            cc = clean(c)
+            try:
+                y = int(str(cc))
+                if 1800 <= y <= 2100:
+                    new_cols.append(y)
+                    continue
+            except Exception:
+                pass
+            new_cols.append(cc)
+        df.columns = new_cols
+        return df
+
+    # Read table
+    df = pd.read_excel(DATA_PATH_B, sheet_name=SHEET_B, header=0)
+    df = _clean_year_headers(df)
+    if "City" not in df.columns:
+        for cand in ["city", "CITY", "City "]:
+            if cand in df.columns:
+                df = df.rename(columns={cand: "City"})
+                break
+    if "City" not in df.columns:
+        raise ValueError("Expected a 'City' column in the ridgeline data.")
+
+    df["City"] = df["City"].astype(str).str.strip()
+
+    # Keep only requested cities in the specified order
+    df = df[df["City"].isin(CITIES_B)].copy()
+    df["City"] = pd.Categorical(df["City"], categories=CITIES_B, ordered=True)
+    df = df.sort_values("City")
+
+    years = np.array(FULL_YEARS_B, dtype=int)
+
+    # Smoothing
+    def _triangular_smooth(y: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+        if (not smooth) or (len(y) < len(kernel)):
+            return y
+        k = kernel / kernel.sum()
+        pad = len(k) // 2
+        ypad = np.pad(y, (pad, pad), mode="edge")
+        ys = np.convolve(ypad, k, mode="same")[pad:-pad]
+        return ys
+
+    # Build per-city time series (interpolate, smooth, normalize)
+    def prepare_city_series(row: pd.DataFrame, full_years: np.ndarray) -> np.ndarray:
+        s = pd.Series(index=full_years, dtype="float64")
+        for y in row.columns:
+            if isinstance(y, (int, np.integer)) and y in s.index:
+                s.loc[y] = row.iloc[0][y]
+        v = s.values.astype(float)
+
+        if treat_zero_as_missing:
+            v[v == 0] = np.nan
+
+        if interpolate_missing:
+            not_nan = ~np.isnan(v)
+            if not_nan.sum() >= 2:
+                xv = full_years.astype(float)
+                v = np.interp(xv, xv[not_nan], v[not_nan])
+
+        v = np.nan_to_num(v, nan=0.0)
+
+        # Smooth and normalize
+        v = _triangular_smooth(v, smooth_kernel)
+        vmax = v.max() if v.max() > 0 else 1.0
+        v = v / vmax
+
+        if v.shape[0] != len(full_years):
+            v = np.resize(v, len(full_years))
+        return v
+
+    # Draw ridgelines
+    n = len(CITIES_B)
+    y_positions = np.arange(n)[::-1]
+    for i, city in enumerate(CITIES_B):
+        row = df.loc[df["City"] == city]
+        if row.empty:
+            continue
+
+        vals_norm = prepare_city_series(row, years)
+
+        y0 = y_positions[i] * ridge_gap
+        ax.fill_between(years, y0, y0 + vals_norm, alpha=0.9)
+        ax.plot(years, y0 + vals_norm, lw=0.8)
+        ax.plot([years.min(), years.max()], [y0, y0], color="black", lw=0.4)
+
+        # Right-side city label
+        ax.text(years.max() + 4, y0 + 0.55, city, va="center", ha="left", fontsize=10)
+
+    # Axis styling
+    ax.set_yticks([])  # Use right-side text as city labels
+    ax.set_xlabel("Year")
+    ax.set_xlim(years.min(), years.max() + 14)  # Padding for right labels
+
+    ax.set_xticks(years.tolist())
+    ax.set_xticklabels([str(y) for y in years], rotation=0)
+
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.grid(axis="x", linestyle="--", linewidth=0.5, alpha=0.5)
+    ax.tick_params(axis="x", length=3)
+
+    # Panel label
+    ax.text(0.01, 0.98, "b", transform=ax.transAxes,
+            fontsize=16, fontweight="bold", va="top", ha="left")
+
+
+# ========== COMBINE & EXPORT ==========
+def main():
+    # ---- Tuning knobs ----
+    # Overall figure size in inches (W, H). For Nature double-column width use (7.2, 9) or similar.
+    FIGSIZE = (16, 20)  # adjust as needed, e.g., (7.2, 9)
+
+    # Relative heights of A (top) and B (bottom). Example: [0.8, 1] or [2, 1] etc.
+    HEIGHT_RATIOS = [0.35, 1]  # your current choice; adjust as needed
+
+    # Vertical spacing between panels
+    HSPACE = 0.10
+
+    # ----------------------
+    fig = plt.figure(figsize=FIGSIZE)
+    gs = GridSpec(2, 1, height_ratios=HEIGHT_RATIOS, hspace=HSPACE, figure=fig)
+    ax_top = fig.add_subplot(gs[0, 0])
+    ax_bottom = fig.add_subplot(gs[1, 0])
+
+    # Draw panels
+    draw_figure_a(ax_top)
+    draw_figure_b(ax_bottom)
+
+    # Export PNG (preview) and PDF (vector for submission)
+    OUTPUT_PNG = OUTPUT_PDF.replace(".pdf", ".png")
+    fig.savefig(OUTPUT_PNG, format="png", dpi=300, bbox_inches="tight")
+    fig.savefig(OUTPUT_PDF, format="pdf", bbox_inches="tight")
+    print(f"Saved combined PNG to: {OUTPUT_PNG}")
+    print(f"Saved combined PDF to: {OUTPUT_PDF}")
+
+if __name__ == "__main__":
+    # Simple path checks (warn only; do not interrupt)
+    if not Path(DATA_PATH_B).exists():
+        print(f"WARNING: Ridgeline data file not found: {DATA_PATH_B}")
+    if not Path(XLSX_PATH_A).exists():
+        print(f"WARNING: Violin data file not found: {XLSX_PATH_A}")
+
+    main()

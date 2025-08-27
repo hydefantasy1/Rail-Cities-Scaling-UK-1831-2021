@@ -1,0 +1,229 @@
+"""
+Figure 3 (Nature-style, Clean Version) with 95% CI + light dotted grid
+- Reads:  C:/Users/chen.7172/Downloads/Figure3_data.xlsx  (sheet: "log")
+- Years:  1831, 1911, 1931, 1961, 1981, 2021
+- Style:  lowercase bold a–f (top-left), light dotted grid, square axes,
+          red fitted line with shaded 95% CI, no legend
+- Labels: Limited set per panel + one city at the right end of the distribution
+- Output: Figure3_sixpanels_Nature_clean_CI_300dpi.png  (300 dpi)
+"""
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.stats import linregress, t
+from pathlib import Path
+
+# -------------------- CONFIG --------------------
+XLSX_PATH = r"C:\...\Figure3_data.xlsx"
+SHEET = "log"
+
+YEARS = [1831, 1911, 1931, 1961, 1981, 2021]
+PANEL_LETTERS = list("abcdef")          # 'a'...'f'
+FIGSIZE = (12, 17)                       # 2 cols × 3 rows
+DPI = 300
+
+# Standardized axes (square-looking cells)
+XLIM = (8, 16)
+YLIM = (0, 7)
+
+# Panel label position and style
+PANEL_LABEL_POS = (0.02, 0.98)          # axes fraction (x,y)
+PANEL_LABEL_FONTSIZE = 13
+PANEL_LABEL_FONTWEIGHT = "bold"
+
+# Where to print alpha & R^2 in each panel
+STATS_POS = (0.64, 0.96)                # axes fraction (top-right area)
+STATS_FONTSIZE = 10
+
+# Spacing between rows
+H_PAD = 0.8
+
+# Grid style (light dotted)
+GRID_ON = True
+GRID_KW = dict(which="both", linestyle=":", linewidth=0.6, color="0.85", alpha=1.0)
+
+# Which cities to label (few per panel)
+MAJORS = ['London', 'Birmingham', 'Manchester', 'Leeds', 'Liverpool']
+CONTEXT = {
+    1831: ['Bristol'],
+    1911: ['Bristol', 'Huddersfield'],
+    1931: ['Bristol'],
+    1961: ['Northampton', 'Redditch'],
+    1981: ['Redditch'],
+    2021: ['Redditch']
+}
+
+
+
+# Label offsets (in data units of the log axes).
+# ~0.12–0.16 ≈ small visual separation with these axis limits.
+DEFAULT_DX = 0.14
+DEFAULT_DY = 0.14
+
+# -------------------- LOAD --------------------
+df = pd.read_excel(XLSX_PATH, sheet_name=SHEET)
+
+# ----------------- OFFSETS CONTROL ---------------------
+# You can hand-tune any city in any year here.
+# Example (uncomment & edit):
+# MANUAL_OFFSETS = {
+#     1931: {"Leeds": (0.18, 0.10), "Manchester": (-0.16, -0.12)},
+#     1981: {"Birmingham": (0.18, -0.12)}
+# }
+MANUAL_OFFSETS = {}
+
+def set_offset(year: int, city: str, dx: float, dy: float):
+    """Convenience helper to set a manual offset for one city in one year."""
+    MANUAL_OFFSETS.setdefault(year, {})
+    MANUAL_OFFSETS[year][city] = (dx, dy)
+
+# Example tweaks you can enable:
+# set_offset(1931, "Leeds", 0.18, 0.10)
+# set_offset(1981, "Birmingham", 0.18, -0.12)
+
+# ----------------- HELPERS ---------------------
+def fit_with_ci(x, y, x_fit=None):
+    slope, intercept, r_value, p_value, std_err = linregress(x, y)
+    if x_fit is None:
+        x_fit = np.linspace(np.min(x), np.max(x), 200)
+    y_fit = intercept + slope * x_fit
+
+    # Residual-based CI (mean prediction)
+    y_hat = intercept + slope * x
+    resid = y - y_hat
+    n = len(x)
+    se = np.sqrt(np.sum(resid**2) / (n - 2))
+    x_bar = np.mean(x)
+    denom = np.sum((x - x_bar)**2)
+    se_fit = se * np.sqrt(1/n + (x_fit - x_bar)**2 / denom)
+    t_val = t.ppf(0.975, df=n-2)
+    ci_upper = y_fit + t_val * se_fit
+    ci_lower = y_fit - t_val * se_fit
+    return slope, intercept, r_value**2, x_fit, y_fit, ci_lower, ci_upper
+
+def choose_labels_for_year(data: pd.DataFrame, year: int, max_labels: int = 5):
+    """Core majors + context + ONE city at right end (largest pop)."""
+    xcol = f"log of population in {year}"
+    city_col = "TCITY15NM"
+    present = set(data[city_col].dropna().unique())
+
+    chosen = [c for c in MAJORS if c in present]
+    chosen += [c for c in CONTEXT.get(year, []) if c in present]
+    chosen = chosen[:max(0, max_labels - 1)]
+
+    right_end_city = data.sort_values(by=xcol, ascending=False).iloc[0][city_col]
+    if right_end_city not in chosen:
+        chosen.append(right_end_city)
+
+    return chosen[:max_labels]
+
+def label_with_offsets(ax, data: pd.DataFrame, year: int, city_list):
+    """Place labels with either manual offsets (if provided) or default alternating offsets."""
+    xcol = f"log of population in {year}"
+    ycol = f"log of city ranking in {year}"
+    for k, city in enumerate(city_list):
+        row = data.loc[data["TCITY15NM"] == city]
+        if row.empty:
+            continue
+        px = row[xcol].values[0]
+        py = row[ycol].values[0]
+        # manual > default
+        dx, dy = MANUAL_OFFSETS.get(year, {}).get(
+            city,
+            (DEFAULT_DX if k % 2 == 0 else -DEFAULT_DX,
+             DEFAULT_DY if k % 3 == 0 else -DEFAULT_DY)
+        )
+        ax.text(px + dx, py + dy, city, fontsize=8, clip_on=False)
+
+# ----------------- PLOTTING --------------------
+def make_figure(output_png="Figure3_sixpanels_Nature_clean_CI_300dpi.png"):
+    fig, axes = plt.subplots(3, 2, figsize=FIGSIZE)
+    axes = axes.flatten()
+
+    for i, (ax, yr) in enumerate(zip(axes, YEARS)):
+        xcol = f"log of population in {yr}"
+        ycol = f"log of city ranking in {yr}"
+        data = df[["TCITY15NM", xcol, ycol]].dropna()
+        x = data[xcol].values
+        y = data[ycol].values
+
+        # scatter
+        ax.scatter(x, y, color='black', marker='x', s=20, zorder=3)
+
+        # fit + CI
+        slope, intercept, r2, x_fit, y_fit, ci_lo, ci_hi = fit_with_ci(x, y)
+        ax.fill_between(x_fit, ci_lo, ci_hi, color='red', alpha=0.12, zorder=1)
+        ax.plot(x_fit, y_fit, color='red', linestyle='-', linewidth=1.0, zorder=2)
+
+        # axes & labels
+        ax.set_xlim(*XLIM); ax.set_ylim(*YLIM)
+        ax.set_aspect('equal', adjustable='box')
+        ax.set_xlabel('Log of population', fontsize=11)
+        ax.set_ylabel('Log of city ranking', fontsize=11)
+
+        # grid
+        if GRID_ON:
+            ax.grid(**GRID_KW)
+
+        # panel label + year (top-left, bold, lowercase)
+        ax.text(PANEL_LABEL_POS[0], PANEL_LABEL_POS[1],
+                f"{PANEL_LETTERS[i]}, {yr}",
+                transform=ax.transAxes, ha='left', va='top',
+                fontsize=PANEL_LABEL_FONTSIZE, fontweight=PANEL_LABEL_FONTWEIGHT)
+
+        # stats (alpha & R^2) in top-right
+        ax.text(STATS_POS[0], STATS_POS[1],
+                rf"$\alpha = {abs(slope):.3f}$" + "\n" +
+                rf"$R^2 = {r2:.3f}$",
+                transform=ax.transAxes, ha='left', va='top', fontsize=STATS_FONTSIZE)
+
+        # labels per panel (few + right end city)
+#        label_list = choose_labels_for_year(data, yr, max_labels=5)
+        auto = choose_labels_for_year(data, yr, max_labels=5)
+        manual = list(MANUAL_OFFSETS.get(yr, {}).keys())
+        present = set(data["TCITY15NM"])
+        label_list = [c for c in (auto + manual) if c in present]
+
+        label_with_offsets(ax, data, yr, label_list)
+
+    # No legend (Nature style)
+    plt.tight_layout(h_pad=H_PAD)
+    plt.savefig(output_png, dpi=DPI, bbox_inches='tight')
+    print(f"Saved: {Path(output_png).resolve()}")
+
+if __name__ == "__main__":
+    # Example manual tweaks: uncomment and adjust
+    set_offset(1831, "Stevenage", 0.45, -0.45)
+    
+    set_offset(1911, "Stevenage", 0, -0.3)
+    set_offset(1931, "Stevenage", 0, -0.3)
+    set_offset(1961, "Stevenage", -0.5, -0.3)
+    set_offset(1981, "Stevenage", -0.7, -0.3)
+    set_offset(2021, "Stevenage", -0.8, -0.3)
+    
+    set_offset(1831, "Leeds", 0, 0.1)
+    set_offset(1911, "Leeds", 0, 0.15)
+    set_offset(1931, "Leeds", 0.1, 0.10)
+    set_offset(1961, "Leeds", 0, 0.15)
+    set_offset(1961, "Manchester", 0, 0.12)
+    set_offset(1831, "Birmingham", 0, 0.12)
+    set_offset(1911, "Birmingham", 0.1, 0.18)
+    set_offset(1931, "Birmingham", 0, 0.12)
+    set_offset(1961, "Birmingham", 0, 0.12)
+    set_offset(1981, "Birmingham", 0, 0.12)
+    set_offset(2021, "Birmingham", 0, 0.12)
+    
+    set_offset(1911, "London", -0.45, 0.12)
+    set_offset(1931, "London", -0.55, 0.12)
+    set_offset(1961, "London", -0.55, 0.12)
+    set_offset(1981, "London", -0.45, 0.12)
+    set_offset(2021, "London", -0.55, 0.12)
+    make_figure()
+
+
+# ========== STEP 6: Export as PDF (rasterized layers keep size small) ==========
+output_path = r"C:\...\Figure3.pdf"
+plt.savefig(output_path, format="pdf", dpi=350, bbox_inches="tight")
+plt.show()
+print(f"Saved PDF to: {output_path}")
